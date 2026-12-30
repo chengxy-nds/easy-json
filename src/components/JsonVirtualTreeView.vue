@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, inject, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon, Clock, Braces, X, UnfoldVertical, FoldVertical, Volume2, Video as VideoIcon, KeyRound, FileCode, Code2, CalendarClock } from 'lucide-vue-next'
-import { safeStringify, isLosslessNumber } from '../utils/jsonBigInt.js'
+import { safeStringify, isLosslessNumber, compactIfShort, SMART_INLINE_LIMIT } from '../utils/jsonBigInt.js'
 import { isImageUrl, isHttpUrl, isColorValue, openExternalUrl } from '../utils/imageDetector.js'
 import { detectTimestamp, detectUnicode, detectNestedJson, getFormatNow } from '../utils/capsuleDetector.js'
 import { detectMedia, detectJwt, detectBase64Text, detectUrlEncoded, detectCron, detectHtml } from '../utils/advancedDetectors.js'
@@ -40,6 +40,8 @@ const openNestedJsonTab = inject('openNestedJsonTab', null)
 
 const editorFontSize = inject('editorFontSize', ref(13))
 const editorWordWrap = inject('editorWordWrap', ref('wrap'))
+// Smart 格式化（短数组/短对象平铺）：右侧预览与左侧文本同排版，滚动行对齐
+const smartFormat = inject('smartFormat', ref(true))
 const isWrap = computed(() => editorWordWrap.value === 'wrap')
 
 const editorLineHeight = computed(() => {
@@ -51,6 +53,8 @@ const editorLineHeight = computed(() => {
 // Expanded state tracking using a Set of node path keys
 const expandedKeys = ref(new Set())
 const collapsedKeys = ref(new Set())
+// Smart 平铺下被用户点开全展开的短容器（默认平铺一行，点开看子节点，再点收回平铺）
+const smartExpandedKeys = ref(new Set())
 // 嵌套 JSON 局部展开状态管理
 const expandedNestedKeys = ref(new Set())
 watch(() => props.data, () => {
@@ -65,6 +69,7 @@ const getPathId = (path) => {
 
 // Initialize expanded keys
 const initExpandedState = () => {
+  smartExpandedKeys.value.clear()
   if (treeExpanded.value) {
     collapsedKeys.value.clear()
   } else {
@@ -84,7 +89,19 @@ const isNodeExpanded = (id, depth) => {
   return expandedKeys.value.has(id)
 }
 
-const toggleNode = (id, depth, path) => {
+const toggleNode = (id, depth, path, row) => {
+  // Smart 平铺行：点开全展开看子节点；全展开的短容器再点收回平铺（不进 Array(n) 折叠态，
+  // 也不联动折叠左侧编辑器——左侧本来就是一行）
+  if (row?.isSmartInline) {
+    smartExpandedKeys.value.add(id)
+    emit('toggle-fold', { path: path || [], isFolded: false })
+    return
+  }
+  if (smartFormat.value && smartExpandedKeys.value.has(id)) {
+    smartExpandedKeys.value.delete(id)
+    emit('toggle-fold', { path: path || [], isFolded: false })
+    return
+  }
   const isRoot = !path || path.length === 0 || id === 'root'
   let isNowFolded = false
   if (isRoot) {
@@ -132,6 +149,7 @@ const toggleNode = (id, depth, path) => {
 const setNodeFold = (path, isFolded) => {
   const isRoot = !path || path.length === 0
   const id = getPathId(path)
+  if (isFolded) smartExpandedKeys.value.delete(id)
   if (isRoot) {
     if (isFolded) {
       if (treeExpanded.value) {
@@ -164,18 +182,21 @@ const setNodeFold = (path, isFolded) => {
 const foldAll = () => {
   collapsedKeys.value.clear()
   expandedKeys.value.clear()
+  smartExpandedKeys.value.clear()
   treeExpanded.value = false
 }
 
 const unfoldAll = () => {
   collapsedKeys.value.clear()
   expandedKeys.value.clear()
+  smartExpandedKeys.value.clear()
   treeExpanded.value = true
 }
 
 const expandToLevel = (targetLevel) => {
   collapsedKeys.value.clear()
   expandedKeys.value.clear()
+  smartExpandedKeys.value.clear()
   treeExpanded.value = true
 
   if (!props.data || typeof props.data !== 'object' || isLosslessNumber(props.data)) return
@@ -247,6 +268,29 @@ const flatRows = computed(() => {
           nestedJsonData: nestedData
         })
         return
+      }
+
+      // Smart 平铺：短数组/短对象只占一行，与左侧 Smart 格式化文本保持行对齐（滚动不串行）。
+      // 点箭头可全展开看子节点（smartExpandedKeys），再点收回平铺。
+      // 折叠态（fold-all / 折叠到层级）仍显示 Array(n)/Object(n) 摘要，不平铺。
+      if (smartFormat.value && isExpanded && !isNestedExpanded && !smartExpandedKeys.value.has(id)) {
+        const compactText = compactIfShort(targetVal, SMART_INLINE_LIMIT)
+        if (compactText !== null) {
+          rows.push({
+            id,
+            path,
+            depth,
+            name,
+            value: targetVal,
+            type: isArr ? 'array' : 'object',
+            isExpanded: false,
+            childCount,
+            isLast,
+            isSmartInline: true,
+            compactText
+          })
+          return
+        }
       }
 
       // Opening bracket row
@@ -452,7 +496,9 @@ const recalculateMaxLineWidth = () => {
       const depthW = r.depth * 14 + 32
       const nameW = r.name ? String(r.name).length * charWidth + 16 : 0
       let valW = 0
-      if (r.value !== null && r.value !== undefined) {
+      if (r.isSmartInline) {
+        valW = Math.min(1200, r.compactText.length * charWidth + 20)
+      } else if (r.value !== null && r.value !== undefined) {
         valW = Math.min(1200, String(r.value).length * charWidth + 20)
       } else if (r.type === 'object' || r.type === 'array') {
         valW = 100
@@ -473,7 +519,9 @@ const recalculateMaxLineWidth = () => {
     const depthW = r.depth * 14 + 32
     const nameW = r.name ? String(r.name).length * charWidth + 16 : 0
     let valW = 0
-    if (r.value !== null && r.value !== undefined) {
+    if (r.isSmartInline) {
+      valW = r.compactText.length * charWidth + 20
+    } else if (r.value !== null && r.value !== undefined) {
       valW = String(r.value).length * charWidth + 20
     } else if (r.type === 'object' || r.type === 'array') {
       valW = 100
@@ -502,10 +550,10 @@ const estimateRowHeight = (row) => {
   const lh = editorLineHeight.value
   if (!isWrap.value) return lh
 
-  if (row.type === 'primitive') {
+  if (row.type === 'primitive' || row.isSmartInline) {
     const val = row.value
     if (val === null || val === undefined) return lh
-    const strVal = typeof val === 'string' ? val : String(val)
+    const strVal = row.isSmartInline ? row.compactText : (typeof val === 'string' ? val : String(val))
     // 快速短路：98% 字段长度小于 60，不可能发生换行，直接返回单行高度
     if (strVal.length < 60) return lh
 
@@ -671,7 +719,9 @@ const visibleRows = computed(() => {
     // key matches first, then (for primitives) value matches.
     const matchStart = rowMatchPrefix.value[actualIdx]
     const keyCount = countSearchMatches(row.name)
-    const valueCount = row.type === 'primitive' ? countSearchMatches(formatPrimitiveValue(row.value)) : 0
+    const valueCount = row.type === 'primitive'
+      ? countSearchMatches(formatPrimitiveValue(row.value))
+      : (row.isSmartInline ? countSearchMatches(row.compactText) : 0)
     return {
       ...enriched,
       actualIndex: actualIdx,
@@ -720,6 +770,8 @@ const rowSearchMatchCount = (row) => {
   let count = 0
   if (row.name !== undefined && row.name !== null) count += countSearchMatches(row.name)
   if (row.type === 'primitive') count += countSearchMatches(formatPrimitiveValue(row.value))
+  // Smart 平铺行：子节点的 key/value 都在这一行的紧凑文本里，一并计数
+  if (row.isSmartInline) count += countSearchMatches(row.compactText)
   return count
 }
 
@@ -779,6 +831,34 @@ const formatPrimitiveValue = (val) => {
 const highlightPrimitiveValue = (val, matchStart = -1) => {
   const formatted = formatPrimitiveValue(val)
   return highlightText(formatted, searchQuery.value, currentMatchIndex.value, matchStart)
+}
+
+// Smart 平铺行紧凑文本渲染：按 token 上色（key/字符串/数字/布尔/null/括号），
+// 每段都过 highlightText 以支持搜索标记，匹配序号与 rowSearchMatchCount 对齐。
+const renderCompactHtml = (row) => {
+  const text = row.compactText
+  const tokenRe = /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|./g
+  let html = ''
+  let ordinal = row.valueMatchStart
+  let m
+  while ((m = tokenRe.exec(text)) !== null) {
+    const tok = m[0]
+    let cls = ''
+    if (tok.startsWith('"')) {
+      // 字符串后跟冒号的是 key
+      cls = /^\s*:/.test(text.slice(tokenRe.lastIndex)) ? 'node-key' : 'tree-string'
+    } else if (/^-?\d/.test(tok)) cls = 'tree-number'
+    else if (tok === 'true' || tok === 'false') cls = 'tree-boolean'
+    else if (tok === 'null') cls = 'tree-null'
+    else if (tok === '{' || tok === '}' || tok === '[' || tok === ']') cls = 'node-bracket'
+    else if (tok === ',') cls = 'node-comma'
+    else if (tok === ':') cls = 'node-colon'
+    const c = countSearchMatches(tok)
+    const inner = highlightText(tok, searchQuery.value, currentMatchIndex.value, c > 0 ? ordinal : -1)
+    ordinal += c
+    html += cls ? `<span class="${cls}">${inner}</span>` : inner
+  }
+  return html
 }
 
 const handleCopyKey = (name, path) => {
@@ -1300,7 +1380,7 @@ defineExpose({
         <template v-if="row.type === 'object' || row.type === 'array'">
           <div
             class="node-header expandable"
-            @click="() => { if (!row.isEmpty) toggleNode(row.id, row.depth, row.path); onKeyClick(row.path) }"
+            @click="() => { if (!row.isEmpty) toggleNode(row.id, row.depth, row.path, row); onKeyClick(row.path) }"
             @mouseenter="onKeyMouseEnter(row.path)"
             @mouseleave="onKeyMouseLeave"
           >
@@ -1334,16 +1414,24 @@ defineExpose({
               @click.stop="handleCopyValue(row.value, row.path)"
               data-tooltip="点击复制子树 JSON"
             >{{ row.type === 'array' ? '[]' : '{}' }}</span>
+            <!-- Smart 平铺行：短数组/短对象整行紧凑展示，与左侧文本同排版 -->
+            <span
+              v-else-if="row.isSmartInline"
+              class="node-smart-compact"
+              @click.stop="handleCopyValue(row.value, row.path)"
+              data-tooltip="点击复制子树 JSON"
+              v-html="renderCompactHtml(row)"
+            ></span>
             <span
               v-else
               class="node-bracket"
               @click.stop="handleCopyValue(row.value, row.path)"
               data-tooltip="点击复制子树 JSON"
             >{{ row.type === 'array' ? '[' : '{' }}</span>
-            <span v-if="row.isEmpty && !row.isLast" class="node-comma">,</span>
+            <span v-if="(row.isEmpty || row.isSmartInline) && !row.isLast" class="node-comma">,</span>
 
             <!-- Collapsed Summary -->
-            <template v-if="!row.isExpanded && !row.isEmpty">
+            <template v-if="!row.isExpanded && !row.isEmpty && !row.isSmartInline">
               <span
                 class="node-collapsed-summary"
                 @click.stop="handleCopyValue(row.value, row.path)"
@@ -1851,6 +1939,13 @@ defineExpose({
   color: var(--json-bracket, #f59e0b);
   cursor: pointer;
   transition: opacity 0.15s ease;
+}
+/* Smart 平铺行紧凑文本：内部 token 用各自的语法色类，这里只管交互 */
+.node-smart-compact {
+  cursor: pointer;
+}
+.node-smart-compact:hover {
+  text-decoration: underline;
 }
 .node-bracket:hover {
   text-decoration: underline;
