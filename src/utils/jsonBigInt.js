@@ -218,10 +218,10 @@ export const safeStringify = (obj, replacer, space) => {
 // 直接放在一行（如 "roles": ["admin", "editor"]、"point": { "x": 1, "y": 2 }），
 // 避免短数组每个元素占一行，复制到协议文档时少占行数。
 // BigInt / LosslessNumber 与 safeStringify 一样还原为裸数字。
-const SMART_INLINE_LIMIT = 80
+export const SMART_INLINE_LIMIT = 80
 
 // 计算紧凑形式；一旦超过 limit 立即放弃返回 null，避免大文档全量拼接
-const compactIfShort = (value, limit) => {
+export const compactIfShort = (value, limit) => {
   if (value === null) return 'null'
   const t = typeof value
   if (t === 'string') {
