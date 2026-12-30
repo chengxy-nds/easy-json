@@ -319,6 +319,8 @@ const autoExtract = ref(true)
 const autoPaste = ref(true)
 const autoUrlDecode = ref(false)
 const autoUnicodeDecode = ref(false)
+// smartFormat: 格式化时短数组/短对象平铺一行（默认开）
+const smartFormat = ref(true)
 
 provide('sortKeys', sortKeys)
 provide('ignoreWhitespace', ignoreWhitespace)
@@ -328,6 +330,7 @@ provide('autoExtract', autoExtract)
 provide('autoPaste', autoPaste)
 provide('autoUrlDecode', autoUrlDecode)
 provide('autoUnicodeDecode', autoUnicodeDecode)
+provide('smartFormat', smartFormat)
 provide('incomingExtractText', incomingExtractText)
 provide('incomingCompareText', incomingCompareText)
 provide('isHistoryDrawerOpen', isHistoryDrawerOpen)
@@ -364,6 +367,10 @@ watch(autoUrlDecode, (newVal) => {
 
 watch(autoUnicodeDecode, (newVal) => {
   localStorage.setItem('ej_auto_unicode_decode', newVal ? '1' : '0')
+})
+
+watch(smartFormat, (newVal) => {
+  localStorage.setItem('ej_smart_format', newVal ? '1' : '0')
 })
 
 // ── 编辑器偏好设置：字号、行号与展示方式 (换行/平铺) ──
@@ -853,6 +860,12 @@ onMounted(() => {
     autoUnicodeDecode.value = savedAutoUnicodeDecode === '1'
   }
 
+  // Restore smart-format preference (default true)
+  const savedSmartFormat = localStorage.getItem('ej_smart_format')
+  if (savedSmartFormat !== null) {
+    smartFormat.value = savedSmartFormat === '1'
+  }
+
   applyEditorStyles()
   document.addEventListener('click', onDocumentClick)
 
@@ -1164,6 +1177,20 @@ onBeforeUnmount(() => {
               <input
                 type="checkbox"
                 v-model="showLineNumbers"
+              />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
+          <div class="settings-divider"></div>
+
+          <!-- Smart Format Setting Row (短数组/短对象平铺一行) -->
+          <div class="settings-row">
+            <span class="settings-label">短数组/对象平铺</span>
+            <label class="settings-switch">
+              <input
+                type="checkbox"
+                v-model="smartFormat"
               />
               <span class="switch-slider"></span>
             </label>

@@ -212,3 +212,73 @@ export const safeStringify = (obj, replacer, space) => {
     .replace(new RegExp(`"${BIGDECIMAL_TAG}([^"]+)"`, 'g'), '$1')
 }
 
+
+// ─── Smart 格式化：短数组/短对象平铺一行 ───
+// 整体结构照常按缩进展开，但紧凑形式不超过 SMART_INLINE_LIMIT 的数组/对象
+// 直接放在一行（如 "roles": ["admin", "editor"]、"point": { "x": 1, "y": 2 }），
+// 避免短数组每个元素占一行，复制到协议文档时少占行数。
+// BigInt / LosslessNumber 与 safeStringify 一样还原为裸数字。
+const SMART_INLINE_LIMIT = 80
+
+// 计算紧凑形式；一旦超过 limit 立即放弃返回 null，避免大文档全量拼接
+const compactIfShort = (value, limit) => {
+  if (value === null) return 'null'
+  const t = typeof value
+  if (t === 'string') {
+    const s = JSON.stringify(value)
+    return s.length <= limit ? s : null
+  }
+  if (t === 'number') return Number.isFinite(value) ? String(value) : 'null'
+  if (t === 'boolean') return String(value)
+  if (t === 'bigint') return value.toString()
+  if (isLosslessNumber(value)) return String(value.value)
+  if (Array.isArray(value)) {
+    if (value.length === 0) return '[]'
+    let out = '['
+    for (let i = 0; i < value.length; i++) {
+      const part = compactIfShort(value[i], limit)
+      if (part === null) return null
+      out += (i ? ', ' : '') + part
+      if (out.length > limit) return null
+    }
+    out += ']'
+    return out.length <= limit ? out : null
+  }
+  if (t === 'object') {
+    const keys = Object.keys(value).filter(k => value[k] !== undefined)
+    if (keys.length === 0) return '{}'
+    let out = '{ '
+    for (let i = 0; i < keys.length; i++) {
+      const part = compactIfShort(value[keys[i]], limit)
+      if (part === null) return null
+      out += (i ? ', ' : '') + JSON.stringify(keys[i]) + ': ' + part
+      if (out.length > limit) return null
+    }
+    out += ' }'
+    return out.length <= limit ? out : null
+  }
+  return null
+}
+
+/**
+ * Smart 序列化：短数组/短对象平铺一行，其余按缩进展开。
+ * @param {any} obj - 要序列化的对象
+ * @param {number|string} space - 同 JSON.stringify 的 space（缩进）
+ */
+export const smartStringify = (obj, space = 2) => {
+  const unit = typeof space === 'string' ? space : ' '.repeat(space || 0)
+  const print = (value, depth) => {
+    const compact = compactIfShort(value, SMART_INLINE_LIMIT)
+    if (compact !== null) return compact
+    const pad = unit.repeat(depth + 1)
+    const closePad = unit.repeat(depth)
+    if (Array.isArray(value)) {
+      const items = value.map(v => pad + print(v === undefined ? null : v, depth + 1))
+      return '[\n' + items.join(',\n') + '\n' + closePad + ']'
+    }
+    const keys = Object.keys(value).filter(k => value[k] !== undefined)
+    const items = keys.map(k => pad + JSON.stringify(k) + ': ' + print(value[k], depth + 1))
+    return '{\n' + items.join(',\n') + '\n' + closePad + '}'
+  }
+  return print(obj, 0)
+}

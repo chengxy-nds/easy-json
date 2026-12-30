@@ -23,7 +23,7 @@ import MaskKeyTreePicker from './MaskKeyTreePicker.vue'
 import CodeMirrorEditor from './CodeMirrorEditor.vue'
 import { extractJsonFromText, convertJsObjectToJson, safeParseJsLike, tryParseCandidate } from '../utils/jsonExtractor.js';
 import { convertJson, formatLabels, getFormatExtension } from '../utils/jsonConverter.js';
-import { safeParse, safeStringify, isLosslessNumber } from '../utils/jsonBigInt.js';
+import { safeParse, safeStringify, smartStringify, isLosslessNumber } from '../utils/jsonBigInt.js';
 import { maskJsonData } from '../utils/dataMasker.js';
 import { queryJsonPath } from '../utils/jsonPath.js';
 import { isImageUrl } from '../utils/imageDetector.js';
@@ -53,6 +53,15 @@ const autoExtract = inject('autoExtract', ref(true))
 const autoPaste = inject('autoPaste', ref(false))
 const autoUrlDecode = inject('autoUrlDecode', ref(false))
 const autoUnicodeDecode = inject('autoUnicodeDecode', ref(false))
+const smartFormat = inject('smartFormat', ref(true))
+
+// 统一格式化出口：压缩 / 缩进 / Smart（短数组/短对象平铺一行，设置中可关，默认开）
+// minifyAsTwo: 压缩模式下仍按 2 空格格式化（示例加载等场景的原有行为）
+const formatJsonText = (obj, minifyAsTwo = false) => {
+  if (indentSize.value === 'minify' && !minifyAsTwo) return safeStringify(obj)
+  const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value === 'minify' ? '2' : (indentSize.value || '2'))
+  return smartFormat.value ? smartStringify(obj, space) : safeStringify(obj, null, space)
+}
 const incomingExtractText = inject('incomingExtractText', ref(null))
 const isHistoryDrawerOpen = inject('isHistoryDrawerOpen', ref(false))
 const toggleHistoryDrawer = inject('toggleHistoryDrawer', () => {})
@@ -2389,12 +2398,7 @@ const formatJSON = () => {
     }
     tab.parsedObj = obj
 
-    if (indentSize.value === 'minify') {
-      tab.outputText = safeStringify(obj)
-    } else {
-      const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value)
-      tab.outputText = safeStringify(obj, null, space)
-    }
+    tab.outputText = formatJsonText(obj)
   } catch (err) {
     const heavy = isHeavy(tab.inputText)
     const escapedCheck = heavy ? null : checkEscapedJson(tab.inputText)
@@ -2429,12 +2433,7 @@ const formatJSON = () => {
       }
       tab.parsedObj = obj
 
-      if (indentSize.value === 'minify') {
-        tab.outputText = safeStringify(obj)
-      } else {
-        const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value)
-        tab.outputText = safeStringify(obj, null, space)
-      }
+      tab.outputText = formatJsonText(obj)
     } else {
       let extracted = false
       if (!heavy) {
@@ -2482,12 +2481,7 @@ const formatJSON = () => {
             }
             tab.parsedObj = obj
 
-            if (indentSize.value === 'minify') {
-              tab.outputText = safeStringify(obj)
-            } else {
-              const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value)
-              tab.outputText = safeStringify(obj, null, space)
-            }
+            tab.outputText = formatJsonText(obj)
             extracted = true
           }
         } catch (e2) {}
@@ -2652,7 +2646,7 @@ const scheduleFormatJSON = (immediate = false) => {
 // Watch inputs and format; save only input-derived fields (NOT tabs deeply — avoids infinite loop
 // because formatJSON() mutates tab.outputText/parsedObj which are inside tabs)
 watch(
-  [() => activeTab.value?.inputText, indentSize, sortKeys, activeTabId],
+  [() => activeTab.value?.inputText, indentSize, sortKeys, smartFormat, activeTabId],
   ([newText, newIndent, newSort, newTabId], [oldText, oldIndent, oldSort, oldTabId]) => {
     // 1. 如果是切换标签页 (newTabId !== oldTabId)：
     if (newTabId !== oldTabId) {
@@ -2697,8 +2691,7 @@ const applyAutoExtract = (tab = activeTab.value) => {
       if (autoFormat.value) {
         try {
           const obj = safeParse(result.json)
-          const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-          tab.inputText = safeStringify(obj, null, space)
+          tab.inputText = formatJsonText(obj)
         } catch (e2) {}
       }
     }
@@ -2715,8 +2708,7 @@ const handlePaste = () => {
       if (tab && tab.inputText && !tab.validationError && canSafelyOverwriteInput(tab.inputText)) {
         try {
           const obj = safeParse(tab.inputText)
-          const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-          const formatted = safeStringify(obj, null, space)
+          const formatted = formatJsonText(obj)
           if (formatted !== tab.inputText) {
             tab.inputText = formatted
           }
@@ -2732,8 +2724,7 @@ watch(autoFormat, (enabled) => {
     try {
       const tab = activeTab.value
       const obj = safeParse(tab.inputText)
-      const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-      const formatted = safeStringify(obj, null, space)
+      const formatted = formatJsonText(obj)
       if (formatted !== tab.inputText) {
         tab.inputText = formatted
       }
@@ -3261,8 +3252,7 @@ const getFormattedJsonString = (rawText) => {
     if (sortKeys.value) {
       obj = sortJSONKeys(obj, sortKeys.value === 2)
     }
-    const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value === 'minify' ? '2' : (indentSize.value || '2'))
-    return safeStringify(obj, null, space)
+    return formatJsonText(obj, true)
   } catch (err) {
     return rawText
   }
@@ -3470,8 +3460,7 @@ const copyProcessedJson = () => {
   if (!tab) return
   let text = ''
   if (tab.parsedObj !== null && tab.parsedObj !== undefined) {
-    const space = indentSize.value === 'minify' ? 0 : (indentSize.value === 'tab' ? '\t' : (parseInt(indentSize.value) || 2))
-    text = safeStringify(tab.parsedObj, null, space)
+    text = formatJsonText(tab.parsedObj)
   } else {
     text = tab.outputText || tab.inputText || ''
   }
@@ -3588,8 +3577,7 @@ const handleTextareaBlur = () => {
     if (tab && tab.inputText && !tab.validationError && canSafelyOverwriteInput(tab.inputText)) {
       try {
         const obj = safeParse(tab.inputText)
-        const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-        const formatted = safeStringify(obj, null, space)
+        const formatted = formatJsonText(obj)
         if (formatted !== tab.inputText) {
           tab.inputText = formatted
         }
@@ -4194,8 +4182,7 @@ const handleFormatDirect = () => {
           rawText: textToParse
         })
       }
-      const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-      const formatted = safeStringify(obj, null, space)
+      const formatted = formatJsonText(obj)
       tab.inputText = formatted
       tab.outputText = formatted
       tab.parsedObj = obj
@@ -4420,8 +4407,7 @@ const handleUnescape = () => {
       if (parsedObj) {
         // 大数据量跳过耗时的深层嵌套 recursiveUnescape，直接格式化输出
         const finalObj = (tab.inputText.length < 50_000) ? recursiveUnescape(parsedObj) : parsedObj
-        const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-        const formatted = safeStringify(finalObj, null, space)
+        const formatted = formatJsonText(finalObj)
         tab.inputText = formatted
         tab.outputText = formatted
         tab.parsedObj = finalObj
@@ -4467,12 +4453,7 @@ const handleExtract = () => {
     if (sortKeys.value) {
       obj = sortJSONKeys(obj, sortKeys.value === 2)
     }
-    if (indentSize.value === 'minify') {
-      tab.inputText = safeStringify(obj)
-    } else {
-      const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-      tab.inputText = safeStringify(obj, null, space)
-    }
+    tab.inputText = formatJsonText(obj)
     tab.validationError = null
     tab.errorLine = null
     tab.extractedFormat = null
@@ -4678,8 +4659,7 @@ const updateMaskPreview = () => {
 
     const { maskedData, count } = maskJsonData(previewTarget, maskOptions.value)
     maskCountResult.value = count
-    const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-    maskPreviewText.value = safeStringify(maskedData, null, space)
+    maskPreviewText.value = formatJsonText(maskedData)
   } catch (e) {
     maskPreviewText.value = '// 脱敏处理失败: ' + (e?.message || '')
     maskCountResult.value = 0
@@ -4707,8 +4687,7 @@ const getFullMaskedData = async () => {
 
   // 否则执行全量脱敏
   const { maskedData, count } = maskJsonData(parsed, maskOptions.value)
-  const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-  const text = safeStringify(maskedData, null, space)
+  const text = formatJsonText(maskedData)
   return { text, count }
 }
 
@@ -4826,8 +4805,7 @@ const applyJsonPathToInput = () => {
     return
   }
   const resultData = matches.length === 1 ? matches[0] : matches
-  const space = indentSize.value === 'tab' ? '\t' : parseInt(indentSize.value || '2')
-  activeTab.value.inputText = safeStringify(resultData, null, space)
+  activeTab.value.inputText = formatJsonText(resultData)
   showToast(`已提取并应用 ${matches.length} 项匹配结果`)
   showJsonPathBar.value = false
 }
