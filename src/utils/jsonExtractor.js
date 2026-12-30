@@ -665,6 +665,28 @@ export const tryJavaFlatKeyValueToJson = (text) => {
 }
 
 // ═══ Java toString 递归解析器 ═══
+// 从 start 处的 { 开始扫描平衡的 JSON 对象子串（跳过字符串内的括号与转义），
+// 返回结束下标（右括号之后一位）；不平衡返回 -1。
+const scanBalancedJsonObject = (text, start) => {
+  let depth = 0
+  let inString = false
+  for (let j = start; j < text.length; j++) {
+    const c = text[j]
+    if (inString) {
+      if (c === '\\') j++
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === '"') inString = true
+    else if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth === 0) return j + 1
+    }
+  }
+  return -1
+}
+
 export const parseJavaValue = (text, pos) => {
   let i = pos
   while (i < text.length && text[i] === ' ') i++
@@ -745,6 +767,20 @@ export const parseJavaValue = (text, pos) => {
     const closeCh = openCh === '{' ? '}' : openCh === '(' ? ')' : ']'
     const start = i + objMatch[0].length
     return parseJavaObject(text, start, closeCh)
+  }
+
+  // 内嵌 JSON 对象: key={"a":1,...}（如 datas={...}，值是 JSON 而非 Java Map）。
+  // Java Map 的 key 不带引号，{" 开头只可能是 JSON；按平衡括号截取后 JSON.parse，
+  // 解析失败则回落到下面的 HashMap 解析，不改变原有行为。
+  // （不处理的话，HashMap 解析会把整段 JSON 一直读到下一个 = 号当 key，
+  //   吞掉后面的字段，如 resp_code。）
+  if (ch === '{' && /^\{\s*"/.test(text.substring(i, i + 32))) {
+    const jsonEnd = scanBalancedJsonObject(text, i)
+    if (jsonEnd > i) {
+      try {
+        return [JSON.parse(text.substring(i, jsonEnd)), jsonEnd]
+      } catch (e) { /* 不是合法 JSON，回落到 HashMap 解析 */ }
+    }
   }
 
   // 纯 {key=val} (HashMap)
@@ -840,7 +876,10 @@ export const parseJavaObject = (text, pos, closeCh) => {
 }
 
 export const convertJavaToJson = (text) => {
-  const trimmed = text.trim()
+  // Java toString 本身是一行；从日志复制时常被硬换行从词中间截断（key、长数字、
+  // 内嵌 JSON 都会被 \r\n 劈开，导致 key 带换行、数字被截断、内嵌 JSON 解析失败）。
+  // 去掉夹在两个非空白字符之间的换行，把词接回去；带空格的正常换行保留。
+  const trimmed = text.trim().replace(/([^\s])(?:\r\n|\r|\n)(?=[^\s])/g, '$1')
   // ClassName{...} / ClassName@hash{...} / ClassName(...) / ClassName[...]
   const match = trimmed.match(/^([A-Z][\w.$]*(?:@[\da-fA-F]+)?)\s*([{(\[])/)
   if (match) {
