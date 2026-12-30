@@ -876,7 +876,10 @@ export const parseJavaObject = (text, pos, closeCh) => {
 }
 
 export const convertJavaToJson = (text) => {
-  const trimmed = text.trim()
+  // Java toString 本身是一行；从日志复制时常被硬换行从词中间截断（key、长数字、
+  // 内嵌 JSON 都会被 \r\n 劈开，导致 key 带换行、数字被截断、内嵌 JSON 解析失败）。
+  // 去掉夹在两个非空白字符之间的换行，把词接回去；带空格的正常换行保留。
+  const trimmed = text.trim().replace(/([^\s])(?:\r\n|\r|\n)(?=[^\s])/g, '$1')
   // ClassName{...} / ClassName@hash{...} / ClassName(...) / ClassName[...]
   const match = trimmed.match(/^([A-Z][\w.$]*(?:@[\da-fA-F]+)?)\s*([{(\[])/)
   if (match) {
